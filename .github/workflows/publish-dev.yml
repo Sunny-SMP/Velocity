@@ -1,0 +1,59 @@
+name: Publish dev build
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - develop
+
+concurrency:
+  group: publish-dev-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up JDK 26
+        uses: actions/setup-java@v5
+        with:
+          java-version: '26'
+          distribution: 'temurin'
+
+      - uses: gradle/actions/wrapper-validation@v6
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          dependency-graph: disabled
+          build-scan-publish: false
+
+      - name: Pick the dev version
+        id: version
+        run: |
+          # A re-run keeps its run number and would upload different bytes under a version a manifest may already pin
+          if [[ $GITHUB_RUN_ATTEMPT != 1 ]]; then
+            echo "::error::Re-runs don't publish. Push again or start a new run to get a new build number."
+            exit 1
+          fi
+          base=$(sed -n 's/^version=//p' gradle.properties)
+          echo "version=${base%-SNAPSHOT}-dev.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+
+      - name: Publish with Gradle
+        env:
+          ORG_GRADLE_PROJECT_SunnyInfraUsername: ${{ secrets.REPO_USERNAME }}
+          ORG_GRADLE_PROJECT_SunnyInfraPassword: ${{ secrets.REPO_PASSWORD }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          chmod +x gradlew
+          ./gradlew publishAllPublicationsToSunnyInfraRepository --no-configuration-cache "-Pversion=$VERSION"
+          echo "Published \`$VERSION\` to SunnyInfra \`development\`." >> "$GITHUB_STEP_SUMMARY"

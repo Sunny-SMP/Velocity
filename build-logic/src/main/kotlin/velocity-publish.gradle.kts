@@ -12,7 +12,8 @@ extensions.configure<PublishingExtension> {
             val base = "https://repo.sunnyinfra.cloud"
             val releasesRepoUrl = "$base/releases/"
             val snapshotsRepoUrl = "$base/development/"
-            setUrl(if (version.toString().contains("SNAPSHOT")) snapshotsRepoUrl else releasesRepoUrl)
+            val dev = version.toString().let { it.contains("SNAPSHOT") || it.contains("-dev.") }
+            setUrl(if (dev) snapshotsRepoUrl else releasesRepoUrl)
         }
     }
     publications {
