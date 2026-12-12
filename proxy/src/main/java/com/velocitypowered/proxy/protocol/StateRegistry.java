@@ -939,7 +939,8 @@ public enum StateRegistry {
           map(0x63, MINECRAFT_1_21_5, false),
           map(0x68, MINECRAFT_1_21_9, false),
           map(0x6A, MINECRAFT_26_1, false),
-          map(0x6C, MINECRAFT_26_3, false));
+          map(0x6C, MINECRAFT_26_3, false),
+          map(0x6D, MINECRAFT_26_4, false));
       clientbound.register(
           TeamPacket.class,
           TeamPacket::new,
@@ -961,7 +962,8 @@ public enum StateRegistry {
           map(0x66, MINECRAFT_1_21_5, false),
           map(0x6B, MINECRAFT_1_21_9, false),
           map(0x6D, MINECRAFT_26_1, false),
-          map(0x6F, MINECRAFT_26_3, false));
+          map(0x6F, MINECRAFT_26_3, false),
+          map(0x70, MINECRAFT_26_4, false));
     }
   },
   LOGIN {
