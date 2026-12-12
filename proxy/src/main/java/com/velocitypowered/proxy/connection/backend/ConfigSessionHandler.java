@@ -321,17 +321,18 @@ public class ConfigSessionHandler implements MinecraftSessionHandler {
       return true;
     }
     this.server.getEventManager()
-        .fire(new PreTransferEvent(this.serverConn.getPlayer(), originalAddress))
-        .thenAcceptAsync(event -> {
-          if (event.getResult().isAllowed()) {
-            InetSocketAddress resultedAddress = event.getResult().address();
-            if (resultedAddress == null) {
-              resultedAddress = originalAddress;
-            }
-            serverConn.getPlayer().getConnection().write(new TransferPacket(
-                resultedAddress.getHostName(), resultedAddress.getPort()));
-          }
-        }, serverConn.ensureConnected().eventLoop());
+            .fire(new PreTransferEvent(this.serverConn.getPlayer(), originalAddress))
+            .thenAcceptAsync(event -> {
+              if (event.getResult().isAllowed()) {
+                InetSocketAddress resultedAddress = event.getResult().address();
+                if (resultedAddress == null) {
+                  resultedAddress = originalAddress;
+                }
+                serverConn.getPlayer().getConnection().write(new TransferPacket(
+                    resultedAddress.getHostString(), resultedAddress.getPort(),
+                    packet.properties()));
+              }
+            }, serverConn.ensureConnected().eventLoop());
     return true;
   }
 

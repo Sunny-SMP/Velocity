@@ -53,15 +53,6 @@ tasks {
         workingDir = file("run").also(File::mkdirs)
         standardInput = System.`in` // Doesn't work?
     }
-
-    withType<JavaCompile>().configureEach {
-        options.compilerArgs.addAll(
-            listOf(
-                "-Alog4j.graalvm.groupId=${project.group}",
-                "-Alog4j.graalvm.artifactId=${project.name}"
-            )
-        )
-    }
 }
 
 val projectVersion = version as String
@@ -108,7 +99,8 @@ dependencies {
 
     implementation(libs.sentry)
     implementation(libs.jopt)
-    implementation(libs.terminalconsoleappender)
+    implementation(platform(libs.pearl.bom))
+    implementation(libs.pearl.console.log4j)
     runtimeOnly(libs.jline)
     runtimeOnly(libs.disruptor)
     implementation(libs.fastutil)
@@ -125,5 +117,4 @@ dependencies {
     testImplementation(libs.mockito)
 
     annotationProcessor(libs.auto.service)
-    annotationProcessor(libs.log4j.core)
 }
