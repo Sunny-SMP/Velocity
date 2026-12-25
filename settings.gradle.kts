@@ -5,6 +5,12 @@ dependencyResolutionManagement {
     repositories {
         mavenCentral()
         maven("https://repo.papermc.io/repository/maven-public/")
+        // Our fork of crumple.
+        maven("https://repo.sunnyinfra.cloud/development/") {
+            name = "SunnyInfra"
+            credentials(PasswordCredentials::class)
+            content { includeGroup("net.sunnysmp.crumple") }
+        }
     }
 }
 
