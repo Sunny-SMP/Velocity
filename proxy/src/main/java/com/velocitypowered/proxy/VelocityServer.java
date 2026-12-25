@@ -278,6 +278,7 @@ public class VelocityServer implements ProxyServer, ForwardingAudience {
     String nativesTmpDir = System.getProperty("velocity.natives-tmpdir");
     Crumple.load(CrumpleOptions.defaults()
         .withNativesEnabled(!Boolean.getBoolean("velocity.natives-disabled"))
+        .withAesNiEnabled(!Boolean.getBoolean("velocity.aesni-disabled")) // disabled: OpenSSL
         .withTemporaryDirectory(nativesTmpDir == null ? null : Path.of(nativesTmpDir)));
 
     cm.logChannelInformation();
