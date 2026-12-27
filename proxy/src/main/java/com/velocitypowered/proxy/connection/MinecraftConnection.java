@@ -29,15 +29,12 @@ import static com.velocitypowered.proxy.network.Connections.MINECRAFT_ENCODER;
 import com.google.common.base.Preconditions;
 import com.velocitypowered.api.event.connection.ConnectionDroppedEvent;
 import com.velocitypowered.api.network.ProtocolVersion;
-import com.velocitypowered.natives.compression.VelocityCompressor;
-import com.velocitypowered.natives.encryption.VelocityCipher;
-import com.velocitypowered.natives.encryption.VelocityCipherFactory;
-import com.velocitypowered.natives.util.Natives;
 import com.velocitypowered.proxy.VelocityServer;
 import com.velocitypowered.proxy.connection.client.ConnectedPlayer;
 import com.velocitypowered.proxy.connection.client.HandshakeSessionHandler;
 import com.velocitypowered.proxy.connection.client.InitialLoginSessionHandler;
 import com.velocitypowered.proxy.connection.client.StatusSessionHandler;
+import com.velocitypowered.proxy.crypto.SessionKeyExchange;
 import com.velocitypowered.proxy.network.Connections;
 import com.velocitypowered.proxy.network.limiter.SimpleBytesPerSecondLimiter;
 import com.velocitypowered.proxy.protocol.MinecraftPacket;
@@ -64,9 +61,14 @@ import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.EventLoop;
+import io.netty.channel.SingleThreadEventLoop;
 import io.netty.handler.codec.haproxy.HAProxyMessage;
 import io.netty.handler.timeout.ReadTimeoutException;
 import io.netty.util.ReferenceCountUtil;
+import io.papermc.crumple.Crumple;
+import io.papermc.crumple.compression.CrumpleCompressor;
+import io.papermc.crumple.encryption.CrumpleCipher;
+import io.papermc.crumple.encryption.CrumpleCipherFactory;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
 import java.security.GeneralSecurityException;
@@ -74,6 +76,7 @@ import java.util.EnumMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
@@ -91,9 +94,17 @@ public class MinecraftConnection extends ChannelInboundHandlerAdapter {
 
   private final @Nullable UUID sessionId;
   private final Channel channel;
+  private boolean flushPending;
+  private boolean flushScheduled;
+  private final Runnable scheduledFlush = () -> {
+    flushScheduled = false;
+    flushIfPending();
+  };
+  private final Runnable scheduleFlushTask = this::scheduleFlush;
+  private final Runnable flushTask = this::flush;
   public boolean pendingConfigurationSwitch = false;
   private SocketAddress remoteAddress;
-  private StateRegistry state;
+  private volatile StateRegistry state;
   private Map<StateRegistry, MinecraftSessionHandler> sessionHandlers;
   private @Nullable MinecraftSessionHandler activeSessionHandler;
   private ProtocolVersion protocolVersion;
@@ -245,7 +256,8 @@ public class MinecraftConnection extends ChannelInboundHandlerAdapter {
   }
 
   /**
-   * Writes and immediately flushes a message to the connection.
+   * Writes a message to the connection. During {@link StateRegistry#PLAY}, flushes are consolidated
+   * to the end of the current event loop iteration.
    *
    * @param msg the message to write
    * @return A {@link ChannelFuture} that will complete when packet is successfully sent
@@ -253,6 +265,14 @@ public class MinecraftConnection extends ChannelInboundHandlerAdapter {
   @Nullable
   public ChannelFuture write(Object msg) {
     if (channel.isActive()) {
+      if (state == StateRegistry.PLAY) {
+        ChannelFuture future = channel.write(msg, channel.newPromise());
+        scheduleFlush();
+        return future;
+      }
+      if (channel.eventLoop().inEventLoop()) {
+        flushPending = false;
+      }
       return channel.writeAndFlush(msg, channel.newPromise());
     } else {
       ReferenceCountUtil.release(msg);
@@ -274,11 +294,71 @@ public class MinecraftConnection extends ChannelInboundHandlerAdapter {
   }
 
   /**
-   * Flushes the connection.
+   * Schedules a flush for the end of the current event loop iteration, or flushes immediately if
+   * the channel is not writable.
+   */
+  public void scheduleFlush() {
+    if (!channel.isActive()) {
+      return;
+    }
+    EventLoop eventLoop = channel.eventLoop();
+    if (!eventLoop.inEventLoop()) {
+      if (!eventLoop.isShuttingDown()) {
+        try {
+          eventLoop.execute(scheduleFlushTask);
+        } catch (RejectedExecutionException ignored) {
+          // Event loop is shutting down.
+        }
+      }
+      return;
+    }
+    if (!channel.isWritable()
+        || !(eventLoop instanceof SingleThreadEventLoop singleThreadEventLoop)
+        || eventLoop.isShuttingDown()) {
+      flushPending = false;
+      channel.flush();
+      return;
+    }
+    if (!flushPending) {
+      flushPending = true;
+      if (!flushScheduled) {
+        flushScheduled = true;
+        try {
+          singleThreadEventLoop.executeAfterEventLoopIteration(scheduledFlush);
+        } catch (RejectedExecutionException ignored) {
+          flushScheduled = false;
+          flushIfPending();
+        }
+      }
+    }
+  }
+
+  /**
+   * Flushes the connection immediately.
    */
   public void flush() {
-    if (channel.isActive()) {
+    if (!channel.isActive()) {
+      return;
+    }
+    EventLoop eventLoop = channel.eventLoop();
+    if (eventLoop.inEventLoop()) {
+      flushPending = false;
       channel.flush();
+    } else if (!eventLoop.isShuttingDown()) {
+      try {
+        eventLoop.execute(flushTask);
+      } catch (RejectedExecutionException ignored) {
+        // Event loop is shutting down.
+      }
+    }
+  }
+
+  private void flushIfPending() {
+    if (flushPending) {
+      flushPending = false;
+      if (channel.isActive()) {
+        channel.flush();
+      }
     }
   }
 
@@ -323,12 +403,14 @@ public class MinecraftConnection extends ChannelInboundHandlerAdapter {
         if (markKnown) {
           knownDisconnect = true;
         }
+        flushIfPending();
         channel.close();
       } else {
         channel.eventLoop().execute(() -> {
           if (markKnown) {
             knownDisconnect = true;
           }
+          flushIfPending();
           channel.close();
         });
       }
@@ -393,6 +475,9 @@ public class MinecraftConnection extends ChannelInboundHandlerAdapter {
     ensureInEventLoop();
 
     final StateRegistry previousState = this.state;
+    if (previousState != state) {
+      flushIfPending();
+    }
     this.state = state;
     final MinecraftVarintFrameDecoder frameDecoder = this.channel.pipeline()
         .get(MinecraftVarintFrameDecoder.class);
@@ -595,7 +680,7 @@ public class MinecraftConnection extends ChannelInboundHandlerAdapter {
         encoder.setThreshold(threshold);
       } else {
         int level = server.getConfiguration().getCompressionLevel();
-        VelocityCompressor compressor = Natives.compress.get().create(level);
+        CrumpleCompressor compressor = Crumple.compress().factory().create(level);
         final MinecraftDecoder minecraftDecoder = (MinecraftDecoder) channel.pipeline().get(MINECRAFT_DECODER);
 
         encoder = new MinecraftCompressorAndLengthEncoder(threshold, compressor);
@@ -630,9 +715,34 @@ public class MinecraftConnection extends ChannelInboundHandlerAdapter {
 
     SecretKey key = new SecretKeySpec(secret, "AES");
 
-    VelocityCipherFactory factory = Natives.cipher.get();
-    VelocityCipher decryptionCipher = factory.forDecryption(key);
-    VelocityCipher encryptionCipher = factory.forEncryption(key);
+    CrumpleCipherFactory factory = Crumple.cipher().factory();
+    // Minecraft 26.3 and older use the key as the IV, which is insecure but required.
+    CrumpleCipher decryptionCipher = factory.forDecryption(key, key.getEncoded());
+    CrumpleCipher encryptionCipher = factory.forEncryption(key, key.getEncoded());
+    channel.pipeline()
+        .addBefore(FRAME_DECODER, CIPHER_DECODER, new MinecraftCipherDecoder(decryptionCipher));
+    channel.pipeline()
+        .addBefore(FRAME_ENCODER, CIPHER_ENCODER, new MinecraftCipherEncoder(encryptionCipher));
+
+    channel.pipeline().fireUserEventTriggered(VelocityConnectionEvent.ENCRYPTION_ENABLED);
+  }
+
+  /**
+   * Enables 26.4+ encryption on the connection: a separate key and IV for each direction.
+   *
+   * @param keys the session keys from the key exchange
+   * @throws GeneralSecurityException if encryption can't be enabled
+   */
+  public void enableEncryption(SessionKeyExchange.SessionKeys keys)
+      throws GeneralSecurityException {
+    ensureOpen();
+    ensureInEventLoop();
+
+    CrumpleCipherFactory factory = Crumple.cipher().factory();
+    CrumpleCipher decryptionCipher =
+        factory.forDecryption(keys.clientToServer(), keys.clientToServerIv());
+    CrumpleCipher encryptionCipher =
+        factory.forEncryption(keys.serverToClient(), keys.serverToClientIv());
     channel.pipeline()
         .addBefore(FRAME_DECODER, CIPHER_DECODER, new MinecraftCipherDecoder(decryptionCipher));
     channel.pipeline()

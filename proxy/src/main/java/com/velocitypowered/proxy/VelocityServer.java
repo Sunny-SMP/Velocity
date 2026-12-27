@@ -74,6 +74,9 @@ import io.netty.bootstrap.Bootstrap;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelInitializer;
 import io.netty.channel.EventLoopGroup;
+import io.papermc.crumple.Crumple;
+import io.papermc.crumple.CrumpleOptions;
+import io.papermc.pearl.console.log4j.ConsoleShutdown;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
@@ -271,6 +274,12 @@ public class VelocityServer implements ProxyServer, ForwardingAudience {
     // If you are using Minecraft in a security-sensitive application, *I don't know what to say.*
     serverKeyPair = EncryptionUtils.createRsaKeyPair(1024);
 
+    // Load Crumple! Our compression and encryption natives.
+    String nativesTmpDir = System.getProperty("velocity.natives-tmpdir");
+    Crumple.load(CrumpleOptions.defaults()
+        .withNativesEnabled(!Boolean.getBoolean("velocity.natives-disabled"))
+        .withTemporaryDirectory(nativesTmpDir == null ? null : Path.of(nativesTmpDir)));
+
     cm.logChannelInformation();
 
     // Initialize commands first
@@ -429,14 +438,14 @@ public class VelocityServer implements ProxyServer, ForwardingAudience {
       if (!configuration.validate()) {
         logger.error("Your configuration is invalid. Velocity will not start up until the errors "
             + "are resolved.");
-        LogManager.shutdown();
+        ConsoleShutdown.shutdown();
         System.exit(1);
       }
 
       commandManager.setAnnounceProxyCommands(configuration.isAnnounceProxyCommands());
     } catch (Exception e) {
       logger.error("Unable to read/load/save your velocity.toml. The server will shut down.", e);
-      LogManager.shutdown();
+      ConsoleShutdown.shutdown();
       System.exit(1);
     }
   }
@@ -643,6 +652,7 @@ public class VelocityServer implements ProxyServer, ForwardingAudience {
     }
 
     Runnable shutdownProcess = () -> {
+      console.stopping();
       logger.info("Shutting down the proxy...");
 
       // Stop accepting new connections, but keep DNS available to pre-shutdown handlers.
@@ -700,8 +710,8 @@ public class VelocityServer implements ProxyServer, ForwardingAudience {
         Thread.currentThread().interrupt();
       }
 
-      // Since we manually removed the shutdown hook, we need to handle the shutdown ourselves.
-      LogManager.shutdown();
+      // Log4j's and JLine's own shutdown hooks are disabled; stop logging and restore the terminal.
+      ConsoleShutdown.shutdown();
 
       // Deliberately after the line above: async loggers mean an error raised during shutdown is
       // still sitting in the ring buffer at this point, and LogManager.shutdown() is what drains
