@@ -19,22 +19,25 @@ package com.velocitypowered.proxy.protocol.netty;
 
 import com.velocitypowered.proxy.protocol.ProtocolUtils;
 import io.netty.buffer.ByteBuf;
-import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.MessageToMessageEncoder;
 import io.papermc.crumple.Crumple;
 import io.papermc.crumple.CrumpleBuffers;
 import java.util.List;
+import net.sunnysmp.proxy.stats.ProxyStats;
+import net.sunnysmp.proxy.stats.SideStats;
 
 /**
  * Handler for appending a length for Minecraft packets.
  */
-@ChannelHandler.Sharable
 public class MinecraftVarintLengthEncoder extends MessageToMessageEncoder<ByteBuf> {
 
-  public static final MinecraftVarintLengthEncoder INSTANCE = new MinecraftVarintLengthEncoder();
+  private SideStats stats;
+  private boolean unflushed;
 
-  private MinecraftVarintLengthEncoder() {
+  @Override
+  public void handlerAdded(ChannelHandlerContext ctx) throws Exception {
+    stats = ProxyStats.of(ctx.channel());
   }
 
   @Override
@@ -48,5 +51,17 @@ public class MinecraftVarintLengthEncoder extends MessageToMessageEncoder<ByteBu
     ProtocolUtils.writeVarInt(lenBuf, length);
     list.add(lenBuf);
     list.add(buf.retain());
+
+    stats.packetOut(length, varintLength + length);
+    unflushed = true;
+  }
+
+  @Override
+  public void flush(ChannelHandlerContext ctx) throws Exception {
+    if (unflushed) {
+      unflushed = false;
+      stats.flushed();
+    }
+    ctx.flush();
   }
 }

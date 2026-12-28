@@ -31,6 +31,9 @@ import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.ByteToMessageDecoder;
 import io.netty.handler.codec.CorruptedFrameException;
 import java.util.List;
+import net.sunnysmp.proxy.stats.PacketLimitExceededException;
+import net.sunnysmp.proxy.stats.ProxyStats;
+import net.sunnysmp.proxy.stats.SideStats;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.jspecify.annotations.Nullable;
@@ -59,6 +62,7 @@ public class MinecraftVarintFrameDecoder extends ByteToMessageDecoder {
   private boolean compressionEnabled;
   @Nullable
   private PacketLimiter packetLimiter;
+  private SideStats stats;
 
   /**
    * Creates a new {@code MinecraftVarintFrameDecoder} decoding packets from the specified {@code Direction}.
@@ -69,6 +73,11 @@ public class MinecraftVarintFrameDecoder extends ByteToMessageDecoder {
     this.direction = direction;
     this.state = StateRegistry.HANDSHAKE;
     this.protocolVersion = ProtocolVersion.MINIMUM_VERSION;
+  }
+
+  @Override
+  public void handlerAdded(ChannelHandlerContext ctx) throws Exception {
+    stats = ProxyStats.of(ctx.channel());
   }
 
   @Override
@@ -118,12 +127,16 @@ public class MinecraftVarintFrameDecoder extends ByteToMessageDecoder {
           // If enabled, rate-limit serverbound payload bytes based on frame length
           if (packetLimiter != null) {
             if (!packetLimiter.account(length)) {
-              throw new QuietDecoderException(
+              throw new PacketLimitExceededException(
                       "Rate limit exceeded while processing packets for %s".formatted(
                               ctx.channel().remoteAddress()));
             }
           }
           out.add(in.readRetainedSlice(length));
+          if (!compressionEnabled) {
+            // Otherwise MinecraftCompressDecoder counts it, once it knows the uncompressed size.
+            stats.packetIn(length, in.readerIndex() - packetStart);
+          }
         }
       }
     } catch (Exception e) {

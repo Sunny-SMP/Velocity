@@ -80,6 +80,8 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
+import net.sunnysmp.proxy.stats.ProxyStats;
+import net.sunnysmp.proxy.stats.SideStats;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.checkerframework.checker.nullness.qual.Nullable;
@@ -112,6 +114,7 @@ public class MinecraftConnection extends ChannelInboundHandlerAdapter {
   public final VelocityServer server;
   private ConnectionType connectionType = ConnectionTypes.UNDETERMINED;
   private boolean knownDisconnect = false;
+  private SideStats stats;
 
   /**
    * Initializes a new {@link MinecraftConnection} instance with no session ID.
@@ -139,6 +142,11 @@ public class MinecraftConnection extends ChannelInboundHandlerAdapter {
     this.state = StateRegistry.HANDSHAKE;
 
     this.sessionHandlers = new EnumMap<>(StateRegistry.class);
+  }
+
+  @Override
+  public void handlerAdded(ChannelHandlerContext ctx) throws Exception {
+    stats = ProxyStats.of(ctx.channel());
   }
 
   @Override
@@ -207,6 +215,7 @@ public class MinecraftConnection extends ChannelInboundHandlerAdapter {
   @Override
   public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) throws Exception {
     if (ctx.channel().isActive()) {
+      stats.exceptionCaught(cause);
       if (activeSessionHandler != null) {
         try {
           activeSessionHandler.exception(cause);
@@ -242,6 +251,9 @@ public class MinecraftConnection extends ChannelInboundHandlerAdapter {
 
   @Override
   public void channelWritabilityChanged(ChannelHandlerContext ctx) throws Exception {
+    if (!ctx.channel().isWritable()) {
+      stats.becameUnwritable();
+    }
     if (activeSessionHandler != null) {
       activeSessionHandler.writabilityChanged();
     }
@@ -667,7 +679,7 @@ public class MinecraftConnection extends ChannelInboundHandlerAdapter {
 
       if (removedDecoder != null && removedEncoder != null) {
         channel.pipeline().addBefore(MINECRAFT_DECODER, FRAME_ENCODER,
-            MinecraftVarintLengthEncoder.INSTANCE);
+            new MinecraftVarintLengthEncoder());
         channel.pipeline().fireUserEventTriggered(VelocityConnectionEvent.COMPRESSION_DISABLED);
       }
     } else {

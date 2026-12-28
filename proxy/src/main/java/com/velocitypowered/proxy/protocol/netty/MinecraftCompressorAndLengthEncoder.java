@@ -25,6 +25,8 @@ import io.papermc.crumple.Crumple;
 import io.papermc.crumple.CrumpleBuffers;
 import io.papermc.crumple.compression.CrumpleCompressor;
 import java.util.zip.DataFormatException;
+import net.sunnysmp.proxy.stats.ProxyStats;
+import net.sunnysmp.proxy.stats.SideStats;
 
 /**
  * Handler for compressing Minecraft packets using {@link CrumpleCompressor}.
@@ -33,10 +35,17 @@ public class MinecraftCompressorAndLengthEncoder extends MessageToByteEncoder<By
 
   private int threshold;
   private final CrumpleCompressor compressor;
+  private SideStats stats;
+  private boolean unflushed;
 
   public MinecraftCompressorAndLengthEncoder(int threshold, CrumpleCompressor compressor) {
     this.threshold = threshold;
     this.compressor = compressor;
+  }
+
+  @Override
+  public void handlerAdded(ChannelHandlerContext ctx) throws Exception {
+    stats = ProxyStats.of(ctx.channel());
   }
 
   @Override
@@ -47,9 +56,21 @@ public class MinecraftCompressorAndLengthEncoder extends MessageToByteEncoder<By
       ProtocolUtils.writeVarInt(out, uncompressed + 1);
       out.writeByte(0);
       out.writeBytes(msg);
+      stats.deflateSkipped();
     } else {
       handleCompressed(ctx, msg, out);
     }
+    stats.packetOut(uncompressed, out.readableBytes());
+    unflushed = true;
+  }
+
+  @Override
+  public void flush(ChannelHandlerContext ctx) throws Exception {
+    if (unflushed) {
+      unflushed = false;
+      stats.flushed();
+    }
+    ctx.flush();
   }
 
   private void handleCompressed(ChannelHandlerContext ctx, ByteBuf msg, ByteBuf out)
@@ -62,7 +83,9 @@ public class MinecraftCompressorAndLengthEncoder extends MessageToByteEncoder<By
 
     int startCompressed = out.writerIndex();
     try {
+      long start = stats.beforeDeflate();
       compressor.deflate(compatibleIn, out);
+      stats.deflated(start, uncompressed, out.writerIndex() - startCompressed);
     } finally {
       compatibleIn.release();
     }

@@ -112,6 +112,7 @@ import net.kyori.adventure.translation.GlobalTranslator;
 import net.sunnysmp.proxy.command.SentryCommand;
 import net.sunnysmp.proxy.config.SunnyConfiguration;
 import net.sunnysmp.proxy.sentry.SentryManager;
+import net.sunnysmp.proxy.stats.ProxyStats;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.bstats.MetricsBase;
@@ -337,6 +338,7 @@ public class VelocityServer implements ProxyServer, ForwardingAudience {
     ipAttemptLimiter = Ratelimiters.createWithMilliseconds(configuration.getLoginRatelimit());
     commandRateLimiter = Ratelimiters.createWithMilliseconds(configuration.getCommandRatelimit());
     tabCompleteRateLimiter = Ratelimiters.createWithMilliseconds(configuration.getTabCompleteRatelimit());
+    ProxyStats.start(cm.getWorkerGroup());
     loadPlugins();
 
     // Go ahead and fire the proxy initialization event. We block since plugins should have a chance

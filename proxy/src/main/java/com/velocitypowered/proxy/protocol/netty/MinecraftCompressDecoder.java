@@ -21,13 +21,15 @@ import static com.velocitypowered.proxy.protocol.util.NettyPreconditions.checkFr
 
 import com.velocitypowered.proxy.network.limiter.PacketLimiter;
 import com.velocitypowered.proxy.protocol.ProtocolUtils;
-import com.velocitypowered.proxy.util.except.QuietDecoderException;
 import io.netty.buffer.ByteBuf;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.handler.codec.MessageToMessageDecoder;
 import io.papermc.crumple.CrumpleBuffers;
 import io.papermc.crumple.compression.CrumpleCompressor;
 import java.util.List;
+import net.sunnysmp.proxy.stats.PacketLimitExceededException;
+import net.sunnysmp.proxy.stats.ProxyStats;
+import net.sunnysmp.proxy.stats.SideStats;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -52,6 +54,7 @@ public class MinecraftCompressDecoder extends MessageToMessageDecoder<ByteBuf> {
   private final CrumpleCompressor compressor;
   @Nullable
   private PacketLimiter packetLimiter;
+  private SideStats stats;
 
   /**
    * Creates a new {@code MinecraftCompressDecoder} with the specified compression {@code threshold}.
@@ -67,7 +70,14 @@ public class MinecraftCompressDecoder extends MessageToMessageDecoder<ByteBuf> {
   }
 
   @Override
+  public void handlerAdded(ChannelHandlerContext ctx) throws Exception {
+    stats = ProxyStats.of(ctx.channel());
+  }
+
+  @Override
   protected void decode(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) throws Exception {
+    int frameLength = in.readableBytes();
+    int wireBytes = ProtocolUtils.varIntBytes(frameLength) + frameLength;
     int claimedUncompressedSize = ProtocolUtils.readVarInt(in);
     if (claimedUncompressedSize == 0) {
       if (!SKIP_COMPRESSION_VALIDATION) {
@@ -77,9 +87,11 @@ public class MinecraftCompressDecoder extends MessageToMessageDecoder<ByteBuf> {
       }
       // This message is not compressed.
       if (packetLimiter != null && !packetLimiter.account(in.readableBytes())) {
-        throw new QuietDecoderException("Rate limit exceeded while processing packets for %s"
+        throw new PacketLimitExceededException("Rate limit exceeded while processing packets for %s"
             .formatted(ctx.channel().remoteAddress()));
       }
+      stats.inflateSkipped();
+      stats.packetIn(in.readableBytes(), wireBytes);
       out.add(in.retain());
       return;
     }
@@ -95,16 +107,20 @@ public class MinecraftCompressDecoder extends MessageToMessageDecoder<ByteBuf> {
               "Uncompressed size %s exceeds hard threshold of %s", claimedUncompressedSize,
               SERVERBOUND_UNCOMPRESSED_CAP);
     }
+    int compressedSize = in.readableBytes();
     ByteBuf compatibleIn = CrumpleBuffers.ensureCompatible(ctx.alloc(), compressor, in);
     ByteBuf uncompressed = CrumpleBuffers.preferredBuffer(ctx.alloc(), compressor, claimedUncompressedSize);
     try {
+      long start = stats.beforeInflate();
       compressor.inflate(compatibleIn, uncompressed, claimedUncompressedSize);
+      stats.inflated(start, claimedUncompressedSize, compressedSize);
       checkFrame(uncompressed.writerIndex() == claimedUncompressedSize,
               "Decompressed size %s does not match claimed uncompressed size %s", uncompressed.writerIndex(), claimedUncompressedSize);
       if (packetLimiter != null && !packetLimiter.account(claimedUncompressedSize)) {
-        throw new QuietDecoderException("Rate limit exceeded while processing packets for %s"
+        throw new PacketLimitExceededException("Rate limit exceeded while processing packets for %s"
             .formatted(ctx.channel().remoteAddress()));
       }
+      stats.packetIn(claimedUncompressedSize, wireBytes);
       out.add(uncompressed);
     } catch (Exception e) {
       uncompressed.release();
